@@ -14,6 +14,10 @@ from app.business import (
     get_training_quota,
     get_workshop_names,
     get_document_titles,
+    find_survey_by_code,
+    first_shift_for_survey,
+    open_pending_assessments,
+    find_survey_revision,
 )
 
 router = APIRouter(prefix="/api/business", tags=["跨模块业务"])
@@ -74,3 +78,28 @@ def restoration_recommendations() -> list[dict]:
 def aggregate_report(year: str) -> dict:
     """聚合所有模块数据，用于生成年度报告。"""
     return aggregate_annual_data(year)
+
+
+@router.get("/evidence-shift/context")
+def evidence_shift_context(original_code: str) -> dict:
+    """换档申请前查询：原件、同报告修订新件和仍在办理的评定。"""
+    original = find_survey_by_code(original_code)
+    if original is None:
+        return {"ok": False, "message": f"原件编号「{original_code}」无法定位"}
+    survey_object = original.get("调查对象", "")
+    return {
+        "ok": True,
+        "original_survey": original,
+        "revision_survey": find_survey_revision(survey_object),
+        "pending_assessments": open_pending_assessments(survey_object),
+        "first_application": first_shift_for_survey(original_code),
+    }
+
+
+@router.get("/evidence-shift/first-application")
+def evidence_shift_first_application(original_code: str) -> dict:
+    """恢复查询：按原件编号回到首次换档申请。"""
+    application = first_shift_for_survey(original_code)
+    if application is None:
+        return {"ok": False, "message": f"原件编号「{original_code}」没有换档申请"}
+    return {"ok": True, "application": application}

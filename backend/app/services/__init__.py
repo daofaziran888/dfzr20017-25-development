@@ -9,6 +9,7 @@ from app.services.workshop import WorkshopService
 from app.services.training import TrainingService
 from app.services.exhibition import ExhibitionService
 from app.services.survey import SurveyService
+from app.services.evidence_shift import EvidenceShiftService
 from app.services.endangerment import EndangermentService
 from app.services.funding import FundingService
 from app.services.audit import AuditService
@@ -29,6 +30,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "training": TrainingService(),
     "exhibition": ExhibitionService(),
     "survey": SurveyService(),
+    "evidence_shift": EvidenceShiftService(),
     "endangerment": EndangermentService(),
     "funding": FundingService(),
     "audit": AuditService(),

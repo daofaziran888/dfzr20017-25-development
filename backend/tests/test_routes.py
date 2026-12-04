@@ -194,3 +194,117 @@ def test_heritage_skill_training_flow(client):
         "values": {"师傅姓名": "李秀兰", "徒弟姓名": "学徒A", "传授技艺": "苏绣", "学习周期": "3年"}
     })
     assert t_resp.json()["ok"] is True
+
+
+# ---- 证据换档回执接口测试 ----
+
+def _prepare_opposite_surveys(client):
+    """同一调查报告两个内容相反版本，并各有在办与已结束评定。"""
+    h = client.post("/api/heritage_item", json={
+        "values": {"项目名称": "皮影戏", "所属类别": "传统戏剧", "申报地区": "陕西省"}
+    })
+    hid = h.json()["entry"]["id"]
+    client.post(f"/api/heritage_item/{hid}/actions", json={"action": "录入项目"})
+
+    old = client.post("/api/survey", json={"values": {
+        "调查地点": "渭南", "调查对象": "皮影戏", "发现内容": "传承正常",
+        "登记编号": "SURV-OLD-9",
+    }}).json()["entry"]
+    client.post(f"/api/survey/{old['id']}/actions", json={"action": "提交报告"})
+
+    new = client.post("/api/survey", json={"values": {
+        "调查地点": "渭南", "调查对象": "皮影戏", "发现内容": "技艺濒临失传",
+        "登记编号": "SURV-NEW-9",
+    }}).json()["entry"]
+    client.post(f"/api/survey/{new['id']}/actions", json={"action": "提交报告"})
+
+    finished = client.post("/api/endangerment", json={"values": {
+        "评估项目": "皮影戏", "濒危等级": "安全", "评估依据": "旧版调查",
+    }}).json()["entry"]
+    client.post(f"/api/endangerment/{finished['id']}/actions", json={"action": "评定等级"})
+
+    pending = client.post("/api/endangerment", json={"values": {
+        "评估项目": "皮影戏", "濒危等级": "关注", "评估依据": "在办评定",
+    }}).json()["entry"]
+    return old, new, finished, pending
+
+
+def test_evidence_shift_context_endpoint(client):
+    old, new, _, pending = _prepare_opposite_surveys(client)
+
+    resp = client.get("/api/business/evidence-shift/context", params={"original_code": "SURV-OLD-9"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["original_survey"]["id"] == old["id"]
+    assert data["revision_survey"]["id"] == new["id"]
+    assert any(item["id"] == pending["id"] for item in data["pending_assessments"])
+
+    missing = client.get("/api/business/evidence-shift/context", params={"original_code": "NOPE"})
+    assert missing.json()["ok"] is False
+
+
+def test_evidence_shift_full_workflow_via_api(client):
+    old, new, finished, pending = _prepare_opposite_surveys(client)
+
+    # 草稿换档阶段旧证据仍有效
+    shift = client.post("/api/evidence_shift", json={"values": {
+        "原件编号": "SURV-OLD-9", "新件编号": "SURV-NEW-9", "更正原因": "复核更正",
+    }}).json()
+    assert shift["ok"] is True
+    sid = shift["entry"]["id"]
+    assert shift["entry"]["status"] == "草稿"
+    assert client.get(f"/api/survey/{old['id']}").json()["生效版本"] == "v1"
+
+    # 恢复查询回到首次申请；重复换档不开第二份
+    again = client.post("/api/evidence_shift", json={"values": {
+        "原件编号": "SURV-OLD-9", "新件编号": "SURV-NEW-9", "更正原因": "再次申请",
+    }}).json()
+    assert again["entry"]["id"] == sid
+    first = client.get("/api/business/evidence-shift/first-application",
+                       params={"original_code": "SURV-OLD-9"})
+    assert first.json()["application"]["id"] == sid
+
+    # 确认换档后证据切换、待复评开启
+    confirmed = client.post(f"/api/evidence_shift/{sid}/actions", json={"action": "确认换档"})
+    assert confirmed.json()["ok"] is True
+    assert client.get(f"/api/survey/{new['id']}").json()["生效版本"] == "v1"
+    assert client.get(f"/api/survey/{old['id']}").json()["生效版本"] != "v1"
+
+    reviews = client.get("/api/endangerment", params={"status": "待复评"}).json()["items"]
+    assert len(reviews) == 1
+    review_id = reviews[0]["id"]
+    assert reviews[0]["复评来源评定"] == pending["id"]
+
+    # 待复评评定等级登记新版证据版本；原评定不被废止
+    graded = client.post(f"/api/endangerment/{review_id}/actions", json={"action": "评定等级"})
+    assert graded.json()["ok"] is True
+    assert graded.json()["entry"]["采用证据版本"] == "v1"
+    assert graded.json()["entry"]["证据编号"] == "SURV-NEW-9"
+    assert client.get(f"/api/endangerment/{pending['id']}").json()["status"] == "草稿"
+    assert client.get(f"/api/endangerment/{finished['id']}").json()["证据编号"] == "SURV-OLD-9"
+
+
+def test_evidence_shift_rejects_unconfirmed_revision_via_api(client):
+    h = client.post("/api/heritage_item", json={
+        "values": {"项目名称": "剪纸", "所属类别": "传统美术", "申报地区": "河北省"}
+    })
+    hid = h.json()["entry"]["id"]
+    client.post(f"/api/heritage_item/{hid}/actions", json={"action": "录入项目"})
+
+    old = client.post("/api/survey", json={"values": {
+        "调查地点": "蔚县", "调查对象": "剪纸", "发现内容": "传承正常", "登记编号": "S-A",
+    }}).json()["entry"]
+    client.post(f"/api/survey/{old['id']}/actions", json={"action": "提交报告"})
+    draft_new = client.post("/api/survey", json={"values": {
+        "调查地点": "蔚县", "调查对象": "剪纸", "发现内容": "相反发现", "登记编号": "S-B",
+    }}).json()["entry"]  # 保持草稿
+
+    shift = client.post("/api/evidence_shift", json={"values": {
+        "原件编号": "S-A", "新件编号": "S-B", "更正原因": "更正",
+    }}).json()["entry"]
+    result = client.post(f"/api/evidence_shift/{shift['id']}/actions", json={"action": "确认换档"})
+    assert result.json()["ok"] is False
+    assert "新调查尚未确认" in result.json()["message"]
+    # 旧证据未受影响
+    assert client.get(f"/api/survey/{old['id']}").json()["生效版本"] == "v1"

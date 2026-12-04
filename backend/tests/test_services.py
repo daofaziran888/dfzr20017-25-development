@@ -1,4 +1,4 @@
-"""领域服务单元测试：覆盖18个模块和跨模块业务规则。"""
+"""领域服务单元测试：覆盖19个模块和跨模块业务规则。"""
 from __future__ import annotations
 
 import os
@@ -380,9 +380,9 @@ def test_exhibition_with_inheritor():
 
 
 def test_all_modules_instantiate():
-    """确保所有18个服务可以正常实例化。"""
+    """确保所有19个服务可以正常实例化。"""
     from app.services import SERVICES
-    assert len(SERVICES) == 18
+    assert len(SERVICES) == 19
 
     for key, svc in SERVICES.items():
         assert svc.MODULE == key
@@ -430,4 +430,4 @@ def test_business_aggregate():
     summary = aggregate_annual_data("2026")
     assert summary["report_year"] == "2026"
     assert "module_summary" in summary
-    assert summary["total_modules"] == 17
+    assert summary["total_modules"] == 18

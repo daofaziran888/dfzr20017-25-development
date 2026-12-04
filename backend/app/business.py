@@ -124,6 +124,95 @@ def validate_survey_for_endangerment(survey_object: str) -> str | None:
     return None
 
 
+# ---- 证据换档（田野调查报告修订与证据版本切换） ----
+
+ACTIVE_SHIFT_STATUSES = ("草稿", "待确认")
+EFFECTIVE_SURVEY_VERSION = "v1"  # 调查报告首次确认时的生效证据版本
+
+
+def find_survey_by_code(survey_code: str) -> dict[str, Any] | None:
+    """按可定位的登记编号查找调查报告（原件、新件各自有唯一登记编号）。"""
+    if not survey_code:
+        return None
+    return next(
+        (row for row in store.rows("survey")
+         if str(row.get("登记编号", "")) == str(survey_code) and row.get("status") != "已撤回"),
+        None,
+    )
+
+
+def find_survey_revision(survey_object: str) -> dict[str, Any] | None:
+    """查找同一调查对象（同一份报告）的修订版，即非当前生效版本的另一条报告。"""
+    if not survey_object:
+        return None
+    matches = [
+        row for row in store.rows("survey")
+        if row.get("调查对象") == survey_object and row.get("status") != "已撤回"
+    ]
+    return next((row for row in matches if str(row.get("生效版本", "")) != EFFECTIVE_SURVEY_VERSION), None)
+
+
+def get_effective_survey(survey_object: str) -> dict[str, Any] | None:
+    """获取该调查对象当前生效证据版本的调查报告；换档确认前旧证据不失去效力。"""
+    if not survey_object:
+        return None
+    candidates = [
+        row for row in store.rows("survey")
+        if row.get("调查对象") == survey_object and row.get("status") == "已确认"
+    ]
+    effective = [row for row in candidates if str(row.get("生效版本", "")) == EFFECTIVE_SURVEY_VERSION]
+    return effective[0] if effective else (candidates[0] if candidates else None)
+
+
+def first_shift_for_survey(original_code: str) -> dict[str, Any] | None:
+    """恢复查询：按原件编号回到首次换档申请（同一份报告重复换档也指向首次申请）。"""
+    if not original_code:
+        return None
+    matches = [
+        row for row in store.rows("evidence_shift")
+        if str(row.get("原件编号", "")) == str(original_code)
+    ]
+    return min(matches, key=lambda row: int(row.get("id", 0))) if matches else None
+
+
+def open_shift_for_survey(original_code: str) -> dict[str, Any] | None:
+    """同一份报告在途（草稿/待确认）的换档回执，用于重复换档幂等判断。"""
+    if not original_code:
+        return None
+    return next(
+        (row for row in store.rows("evidence_shift")
+         if str(row.get("原件编号", "")) == str(original_code)
+         and row.get("status") in ACTIVE_SHIFT_STATUSES),
+        None,
+    )
+
+
+def open_review_for_shift(shift_id: int) -> dict[str, Any] | None:
+    """同一轮换档回执已开启的待复评事项，保证重复换档不开两份同轮待复评。"""
+    return next(
+        (row for row in store.rows("endangerment")
+         if row.get("status") == "待复评" and row.get("换档回执") == shift_id),
+        None,
+    )
+
+
+def open_pending_assessments(survey_object: str) -> list[dict[str, Any]]:
+    """仍在办理（尚未结束）的评定：草稿与待确认，已结束的评定不参与复评。"""
+    return [
+        row for row in store.rows("endangerment")
+        if row.get("评估项目") == survey_object and row.get("status") in ("草稿", "待确认")
+    ]
+
+
+def confirmed_shift_for_survey(original_code: str) -> dict[str, Any] | None:
+    """已确认生效的换档回执；草稿换档不得让旧证据突然失去效力。"""
+    return next(
+        (row for row in store.rows("evidence_shift")
+         if str(row.get("原件编号", "")) == str(original_code) and row.get("status") == "已确认"),
+        None,
+    )
+
+
 def get_endangerment_level(project_name: str) -> str | None:
     """获取项目的濒危等级。"""
     assessments = [r for r in store.rows("endangerment")
@@ -186,7 +275,8 @@ def aggregate_annual_data(year: str) -> dict[str, Any]:
     """聚合所有模块数据生成年度报告概览。"""
     modules = [
         "heritage_item", "inheritor", "skill_record", "workshop",
-        "training", "exhibition", "survey", "endangerment", "funding",
+        "training", "exhibition", "survey", "endangerment",
+        "evidence_shift", "funding",
         "audit", "documentation", "restoration", "product_dev",
         "festival", "digital_archive", "cooperation", "rights",
     ]
